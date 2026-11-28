@@ -1,0 +1,9 @@
+node_modules/
+reports/
+__pycache__/
+.env
+.env.*
+!.env.example
+/user-research/workspace_accounts.txt
+/user-research/workspace_unread.csv
+/user-research/workspace_unread.md
