@@ -1,0 +1,11 @@
+{
+  "name": "el-pixel-publications",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "collect": "node collect.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.58.0"
+  }
+}

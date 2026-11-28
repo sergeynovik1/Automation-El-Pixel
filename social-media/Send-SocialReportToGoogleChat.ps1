@@ -1,0 +1,62 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [string]$ReportPath,
+    [switch]$Preview,
+    [switch]$Configure
+)
+
+$ErrorActionPreference = 'Stop'
+$spaceId = 'AAAAh7WXc1w'
+$rows = @(Get-Content -LiteralPath $ReportPath -Raw | ConvertFrom-Json)
+if (!$rows.Count -or @($rows | Where-Object { !$_.title -or !$_.sources.Count }).Count) {
+    throw 'Укажите краткий отчёт о последних публикациях.'
+}
+
+$widgets = @(foreach ($row in $rows) {
+    $title = [System.Net.WebUtility]::HtmlEncode($row.title)
+    $date = if ($row.date) { [datetime]::ParseExact($row.date, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture).ToString('dd MMMM yyyy', [cultureinfo]'ru-RU') } else { '—' }
+    $sources = [System.Net.WebUtility]::HtmlEncode($row.sources -join ', ')
+    @{ decoratedText = @{ text = "<b>$title</b><br>$date · $sources"; wrapText = $true } }
+})
+$body = @{
+    cardsV2 = @(@{
+        cardId = 'el-pixel-social-publications'
+        card = @{
+            header = @{ title = 'Последние публикации El Pixel' }
+            sections = @(@{ widgets = $widgets })
+        }
+    })
+} | ConvertTo-Json -Depth 10 -Compress
+
+if ($Preview) {
+    $body
+    return
+}
+
+$credential = Join-Path $env:LOCALAPPDATA 'ElPixel\social-chat-webhook.dpapi'
+if ($Configure) {
+    $secret = Read-Host 'Вставьте URL вебхука группы El Pixel - Social & Marketing' -AsSecureString
+} elseif (Test-Path -LiteralPath $credential -PathType Leaf) {
+    $secret = Get-Content -LiteralPath $credential -Raw | ConvertTo-SecureString
+} else {
+    throw 'Вебхук группы El Pixel - Social & Marketing не настроен.'
+}
+$url = [System.Net.NetworkCredential]::new('', $secret).Password
+if ($url -cnotmatch "^https://chat\.googleapis\.com/v1/spaces/$spaceId/messages\?key=[\w-]+&token=[\w-]+$") {
+    throw 'Вебхук не соответствует группе El Pixel - Social & Marketing.'
+}
+try {
+    $message = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30 -MaximumRedirection 0
+} catch {
+    throw "Google Chat не подтвердил отправку. HTTP: $($_.Exception.Response.StatusCode)."
+}
+if ($message.name -cnotlike "spaces/$spaceId/messages/*") {
+    throw 'Google Chat не подтвердил доставку в целевую группу.'
+}
+if ($Configure) {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $credential) -Force | Out-Null
+    $secret | ConvertFrom-SecureString | Set-Content -LiteralPath $credential -NoNewline
+}
+$message.name
