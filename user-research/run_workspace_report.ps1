@@ -25,15 +25,44 @@ function Test-BelarusWorkingDay {
     return $true
 }
 
+function Get-PreviousUnreadCounts {
+    param([string]$Archive, [string]$Day)
+
+    $previousReport = Get-ChildItem -LiteralPath $Archive -Filter '*.csv' -File |
+        Where-Object { $_.BaseName -match '^\d{4}-\d{2}-\d{2}$' -and $_.BaseName -lt $Day } |
+        Sort-Object Name -Descending |
+        Select-Object -First 1
+
+    $counts = @{}
+    if ($previousReport) {
+        foreach ($row in (Import-Csv -LiteralPath $previousReport.FullName -Delimiter ';' -Encoding utf8)) {
+            $count = 0
+            if ($row.Email -and [int]::TryParse($row.'Непрочитанные во входящих', [ref]$count)) {
+                $counts[$row.Email] = $count
+            }
+        }
+    }
+    return $counts
+}
+
 function New-ReportCardJson {
-    param([string]$Day, [object[]]$Rows, [int]$Missing)
+    param([string]$Day, [object[]]$Rows, [int]$Missing, [hashtable]$PreviousCounts)
 
     $widgets = @(foreach ($row in $Rows) {
         $name = [System.Net.WebUtility]::HtmlEncode($row.'Имя пользователя')
         $count = $row.'Непрочитанные во входящих'
+        $trend = ''
+        $currentCount = 0
+        if ($row.Email -and $PreviousCounts.ContainsKey($row.Email) -and
+            [int]::TryParse($count, [ref]$currentCount)) {
+            $previousCount = $PreviousCounts[$row.Email]
+            $trend = if ($currentCount -gt $previousCount) { ' 📈' }
+                elseif ($currentCount -lt $previousCount) { ' 📉' }
+                else { ' ➖' }
+        }
         if ([string]::IsNullOrWhiteSpace($count)) { $count = 'нет данных' }
         $count = [System.Net.WebUtility]::HtmlEncode($count)
-        @{ decoratedText = @{ text = "$name — <b>$count</b>"; wrapText = $true } }
+        @{ decoratedText = @{ text = "$name — <b>$count</b>$trend"; wrapText = $true } }
     })
     if ($widgets.Count -eq 0) {
         $widgets = @(@{ textParagraph = @{ text = 'В отчёте нет аккаунтов.' } })
@@ -114,7 +143,8 @@ try {
         if ($url -cnotmatch '^https://chat\.googleapis\.com/v1/spaces/AAAASFTYXEA/messages\?key=[\w-]+&token=[\w-]+$') {
             throw 'The Google Chat webhook does not match the administrative space.'
         }
-        $body = New-ReportCardJson -Day $day -Rows $rows -Missing $missing
+        $previousCounts = Get-PreviousUnreadCounts -Archive $archive -Day $day
+        $body = New-ReportCardJson -Day $day -Rows $rows -Missing $missing -PreviousCounts $previousCounts
         try {
             $message = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' `
                 -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
