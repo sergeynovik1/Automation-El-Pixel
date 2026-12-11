@@ -1,14 +1,19 @@
 #requires -Version 7.0
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'Report')]
     [string]$ReportPath,
+    [Parameter(Mandatory, ParameterSetName = 'Card')]
+    [hashtable]$Card,
+    [string]$Summary,
+    [guid]$RequestId,
     [switch]$Preview,
     [switch]$Configure
 )
 
 $ErrorActionPreference = 'Stop'
 $spaceId = 'AAAAh7WXc1w'
+if ($PSCmdlet.ParameterSetName -eq 'Report') {
 $rows = @(Get-Content -LiteralPath $ReportPath -Raw | ConvertFrom-Json)
 if (!$rows.Count -or @($rows | Where-Object { !$_.title -or (!$_.dates.Count -and !$_.sources.Count) }).Count) {
     throw 'Укажите краткий отчёт о последних публикациях.'
@@ -28,15 +33,21 @@ $widgets = @(foreach ($row in $rows) {
     }
     @{ decoratedText = @{ text = "<b>$title</b><br>$($lines -join '<br>')"; wrapText = $true } }
 })
-$body = @{
-    cardsV2 = @(@{
+$sections = @(@{ widgets = $widgets })
+if ($Summary) {
+    $sections += @{ header = 'Проверка задания прошлой недели'; widgets = @(
+        @{ textParagraph = @{ text = [System.Net.WebUtility]::HtmlEncode($Summary) } }
+    ) }
+}
+$Card = @{
         cardId = 'el-pixel-social-publications'
         card = @{
             header = @{ title = 'Последние публикации El Pixel' }
-            sections = @(@{ widgets = $widgets })
+            sections = $sections
         }
-    })
-} | ConvertTo-Json -Depth 10 -Compress
+}
+}
+$body = @{ cardsV2 = @($Card) } | ConvertTo-Json -Depth 12 -Compress
 
 if ($Preview) {
     $body
@@ -55,6 +66,7 @@ $url = [System.Net.NetworkCredential]::new('', $secret).Password
 if ($url -cnotmatch "^https://chat\.googleapis\.com/v1/spaces/$spaceId/messages\?key=[\w-]+&token=[\w-]+$") {
     throw 'Вебхук не соответствует группе El Pixel - Social & Marketing.'
 }
+if ($RequestId -ne [guid]::Empty) { $url += "&requestId=$RequestId" }
 try {
     $message = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30 -MaximumRedirection 0
 } catch {

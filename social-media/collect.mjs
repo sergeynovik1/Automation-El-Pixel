@@ -400,6 +400,16 @@ report.sort((a, b) => {
 });
 await mkdir(folder, { recursive: true });
 const filename = process.env.ELPIXEL_REPORT_PATH || join(folder, checkedAt.replace(/[:.]/g, '-') + '.json');
+if (process.env.ELPIXEL_PUBLICATION_EVIDENCE) {
+  const evidence = results.map(({ source, status, posts }) => ({
+    source: displaySources[source] || source,
+    status,
+    posts: posts.map(({ url, title, text, publishedAt }) => ({
+      url, title, text, date: publishedAt ? dateFormat.format(new Date(publishedAt)) : null
+    }))
+  }));
+  await writeFile(process.env.ELPIXEL_PUBLICATION_EVIDENCE, JSON.stringify(evidence));
+}
 await writeFile(filename + '.tmp', JSON.stringify(report, null, 2));
 await rename(filename + '.tmp', filename);
 for (const { title, dates } of report) {
