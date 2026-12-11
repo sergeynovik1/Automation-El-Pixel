@@ -175,7 +175,16 @@ async function publicLinkedInMember(url) {
   }
 }
 
-const organizationToken = process.env.LINKEDIN_ORGANIZATION_ACCESS_TOKEN;
+const organizationTokenPath = process.env.LOCALAPPDATA &&
+  join(process.env.LOCALAPPDATA, 'ElPixel', 'linkedin-organization-token.dpapi');
+const organizationToken = process.env.LINKEDIN_ORGANIZATION_ACCESS_TOKEN ||
+  (organizationTokenPath && existsSync(organizationTokenPath)
+    ? (await promisify(execFile)(process.env.ELPIXEL_PWSH_PATH || 'pwsh', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      '$path = Join-Path $env:LOCALAPPDATA "ElPixel/linkedin-organization-token.dpapi"; ' +
+      '[Net.NetworkCredential]::new("", (Get-Content -LiteralPath $path -Raw | ConvertTo-SecureString)).Password'
+    ], { timeout: 10000 })).stdout.trim()
+    : null);
 const organizationId = process.env.LINKEDIN_ORGANIZATION_ID || '81725939';
 let organizationPosts;
 
@@ -212,7 +221,7 @@ async function loadLinkedInOrganization() {
       redirect: 'error',
       signal: AbortSignal.timeout(20000)
     });
-    if (!response.ok) throw new Error('LinkedIn Posts API вернул HTTP ' + response.status() + '.');
+    if (!response.ok) throw new Error('LinkedIn Posts API вернул HTTP ' + response.status + '.');
     const payload = await response.json();
     for (const item of payload.elements || []) {
       if (!item.id || (item.lifecycleState && item.lifecycleState !== 'PUBLISHED') || item.distribution?.feedDistribution === 'NONE') continue;
@@ -221,10 +230,12 @@ async function loadLinkedInOrganization() {
           item.publishedAt || item.createdAt ? new Date(item.publishedAt || item.createdAt).toISOString() : null,
           item.content?.article?.title || ''),
         articleUrl: item.content?.article?.source || null,
-        nativeArticleUrl: nativeLinkedInArticle(item.content?.article?.source)
+        nativeArticleUrl: nativeLinkedInArticle(item.content?.article?.source),
+        nativeArticleId: /^urn:li:linkedInArticle:\d+$/.test(item.content?.reference?.id || '')
+          ? item.content.reference.id : null
       });
     }
-    if (rows.length >= count && rows.filter(post => post.nativeArticleUrl).length >= count) break;
+    if (rows.length >= count && rows.filter(post => post.nativeArticleUrl || post.nativeArticleId).length >= count) break;
     const href = payload.paging?.links?.find(link => link.rel === 'next')?.href;
     next = href ? new URL(href, next) : null;
     if (next && (next.origin !== origin || next.pathname !== endpoint)) throw new Error('LinkedIn вернул неожиданную ссылку пагинации.');
@@ -249,8 +260,14 @@ async function linkedInCompany(_url, articles = false) {
   organizationPosts ??= loadLinkedInOrganization();
   const posts = await organizationPosts;
   if (!articles) return posts;
-  const nativePosts = posts.filter(post => post.nativeArticleUrl)
-    .map(post => ({ ...post, url: post.nativeArticleUrl, sharedAt: post.publishedAt, publishedAt: null }));
+  const nativePosts = posts.filter(post => post.nativeArticleUrl || post.nativeArticleId)
+    .map(post => ({
+      ...post,
+      url: post.nativeArticleUrl || post.url,
+      sharedAt: post.publishedAt,
+      publishedAt: null,
+      articleTopicOnly: !post.title
+    }));
   return nativePosts;
 }
 
@@ -308,38 +325,89 @@ const checkedAt = new Date().toISOString();
 const folder = join(root, 'reports');
 const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Minsk', dateStyle: 'short' });
 const knownTitles = [
+  [/у нас в команде пополнение|we['’]ve got a new team member/i, 'Снеговик пополнил команду El Pixel'],
+  [/интеграции с внешними сервисами|внешний сервис снова работает|third-party api (?:integrations|failures)|integracje api: jak chronić|when an api comes back|your api provider is back online/i,
+    'Как защитить интеграции с внешними API и восстановить операции после сбоя'],
+  [/SGI MENA 2026/i, 'Выставка SGI MENA 2026 в Дубае'],
   [/монорепозиторий.{0,35}перенос|monorepo.{0,40}(?:mov|przenies)|команда предлагает перенести код приложения и сервера в монорепозиторий|your team proposes moving the application and server code into a (?:shared repository|monorepo)/i,
     'Монорепозиторий: стоит ли переносить код и что спросить у команды'],
   [/^students can spend years learning to code/i, 'Чего ожидать студентам в первую неделю работы в IT-компании'],
   [/^на этой неделе устроили в офисе турнир по аэрохоккею/i, 'Турнир по аэрохоккею в офисе El Pixel']
 ];
-const publications = new Map();
-for (const { source, posts } of results) {
-  const post = posts[0];
-  const opening = (post?.title || post?.text || '').replace(/\s+/g, ' ').trim();
-  const title = (source === 'LinkedIn Articles' && post?.title && opening) || knownTitles.find(([pattern]) => pattern.test(opening))?.[1]
-    || (post?.title && opening)
-    || opening.match(/^.{1,160}?[.!?](?=\s|$)/u)?.[0]
-    || opening.slice(0, 160)
-    || (post ? 'Публикация без текста' : 'Последняя публикация не подтверждена');
-  const date = post?.publishedAt ? dateFormat.format(new Date(post.publishedAt)) : null;
-  const key = JSON.stringify([title, date, post && !opening ? source : null]);
-  if (!publications.has(key)) publications.set(key, { title, date, sources: [] });
-  const publication = publications.get(key);
-  publication.sources.push(post?.verifiedOn ? source + ' (проверено ' + post.verifiedOn + ')' : source);
-  if (linkedinOnly && post) {
-    publication.url = post.url;
-    if (post.sharedAt) publication.sharedOn = dateFormat.format(new Date(post.sharedAt));
+async function publicationTopic(source, post) {
+  if (!post) return { title: 'Последняя публикация не подтверждена' };
+  const opening = (post.title || post.text || '').replace(/\s+/g, ' ').trim();
+  const known = knownTitles.find(([pattern]) => pattern.test(opening));
+  if (known) return { title: known[1] };
+
+  const excerpt = (post.title || opening.match(/^.{1,160}?[.!?](?=\s|$)/u)?.[0] || opening).slice(0, 160);
+  if (!excerpt) return { title: 'Публикация без текста', distinct: source };
+  if (/\p{Script=Cyrillic}/u.test(excerpt)) return { title: excerpt };
+
+  if (source !== 'LinkedIn Сергей Новик') {
+    const language = source === 'Сайт PL' ? 'pl' : 'en';
+    const url = new URL('https://api.mymemory.translated.net/get');
+    url.search = new URLSearchParams({ q: excerpt, langpair: language + '|ru' });
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(6000) });
+      const data = await response.json();
+      const translated = data.responseData?.translatedText;
+      if (response.ok && Number(data.responseStatus) === 200 && /\p{Script=Cyrillic}/u.test(translated || '')) {
+        return { title: translated.trim() };
+      }
+    } catch {
+      // Keep the source in the report when translation is unavailable.
+    }
   }
+  return { title: 'Тема на русском не определена', distinct: source };
 }
-const report = [...publications.values()].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+const displaySources = {
+  'LinkedIn Сергей Новик': 'LinkedIn — страница Сергея Новика',
+  'LinkedIn El Pixel': 'LinkedIn — страница El Pixel',
+  'Instagram RU': 'Instagram — El Pixel RU',
+  'Instagram EN': 'Instagram — El Pixel EN'
+};
+const publications = new Map();
+const topics = await Promise.all(results.map(({ source, posts }) => publicationTopic(source, posts[0])));
+for (const [index, { source, posts }] of results.entries()) {
+  const post = posts[0];
+  const { title, distinct } = topics[index];
+  const date = post?.publishedAt ? dateFormat.format(new Date(post.publishedAt)) : null;
+  const sharedOn = !date && post?.sharedAt ? dateFormat.format(new Date(post.sharedAt)) : null;
+  const key = JSON.stringify([title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(), distinct]);
+  if (!publications.has(key)) publications.set(key, { title, dates: [] });
+  const dates = publications.get(key).dates;
+  const day = date || sharedOn;
+  let entry = dates.find(item => item.date === day);
+  if (!entry) {
+    entry = { date: day, sources: [] };
+    dates.push(entry);
+  }
+  const sourceLabel = displaySources[source] || source;
+  const qualifiers = [];
+  if (sharedOn) qualifiers.push('дата поста со статьёй');
+  if (post?.verifiedOn) qualifiers.push('проверено ' + post.verifiedOn);
+  entry.sources.push(qualifiers.length ? sourceLabel + ' (' + qualifiers.join('; ') + ')' : sourceLabel);
+  if (linkedinOnly && post) (entry.urls ??= []).push(post.url);
+}
+const dateKey = entry => entry.date || entry.sharedOn || '';
+const report = [...publications.values()];
+for (const topic of report) topic.dates.sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
+report.sort((a, b) => {
+  const latest = topic => topic.dates.findLast(entry => entry.date);
+  return dateKey(latest(b) || {}).localeCompare(dateKey(latest(a) || {}));
+});
 await mkdir(folder, { recursive: true });
 const filename = process.env.ELPIXEL_REPORT_PATH || join(folder, checkedAt.replace(/[:.]/g, '-') + '.json');
 await writeFile(filename + '.tmp', JSON.stringify(report, null, 2));
 await rename(filename + '.tmp', filename);
-for (const { title, date, sources, url, sharedOn } of report) {
-  console.log([title, date || (sharedOn ? 'дата статьи неизвестна, пост от ' + sharedOn : '—'),
-    sources.join(', '), url].filter(Boolean).join(' | '));
+for (const { title, dates } of report) {
+  console.log(title);
+  for (const { date, sharedOn, sources, urls = [] } of dates) {
+    console.log([date || (sharedOn ? 'Пост от ' + sharedOn : 'Дата неизвестна'),
+      sources.join(', '), ...urls].join(' | '));
+  }
 }
 if (linkedinOnly) {
   for (const { source, reason } of results) {

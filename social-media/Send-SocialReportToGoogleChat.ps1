@@ -10,15 +10,23 @@ param(
 $ErrorActionPreference = 'Stop'
 $spaceId = 'AAAAh7WXc1w'
 $rows = @(Get-Content -LiteralPath $ReportPath -Raw | ConvertFrom-Json)
-if (!$rows.Count -or @($rows | Where-Object { !$_.title -or !$_.sources.Count }).Count) {
+if (!$rows.Count -or @($rows | Where-Object { !$_.title -or (!$_.dates.Count -and !$_.sources.Count) }).Count) {
     throw 'Укажите краткий отчёт о последних публикациях.'
 }
 
 $widgets = @(foreach ($row in $rows) {
     $title = [System.Net.WebUtility]::HtmlEncode($row.title)
-    $date = if ($row.date) { [datetime]::ParseExact($row.date, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture).ToString('dd MMMM yyyy', [cultureinfo]'ru-RU') } else { '—' }
-    $sources = [System.Net.WebUtility]::HtmlEncode($row.sources -join ', ')
-    @{ decoratedText = @{ text = "<b>$title</b><br>$date · $sources"; wrapText = $true } }
+    $entries = if ($row.dates.Count) { $row.dates } else { $row }
+    $lines = foreach ($entry in $entries) {
+        $day = if ($entry.date) { $entry.date } else { $entry.sharedOn }
+        $date = if ($day) {
+            [datetime]::ParseExact($day, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture).ToString('dd MMMM yyyy', [cultureinfo]'ru-RU')
+        } else { 'Дата неизвестна' }
+        if (!$entry.date -and $entry.sharedOn) { $date = "Пост от $date" }
+        $sources = [System.Net.WebUtility]::HtmlEncode($entry.sources -join ', ')
+        "$date · $sources"
+    }
+    @{ decoratedText = @{ text = "<b>$title</b><br>$($lines -join '<br>')"; wrapText = $true } }
 })
 $body = @{
     cardsV2 = @(@{
