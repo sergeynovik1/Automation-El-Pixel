@@ -110,8 +110,3 @@ function New-WeeklyContentCard($Plan, [datetime]$Cycle) {
         }
     }
 }
-
-function Get-WeeklyRequestId([string]$Key) {
-    $bytes = [System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("ElPixel:$Key"))
-    [guid]::new([byte[]]$bytes[0..15])
-}

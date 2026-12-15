@@ -6,7 +6,6 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Card')]
     [hashtable]$Card,
     [string]$Summary,
-    [guid]$RequestId,
     [switch]$Preview,
     [switch]$Configure
 )
@@ -66,7 +65,6 @@ $url = [System.Net.NetworkCredential]::new('', $secret).Password
 if ($url -cnotmatch "^https://chat\.googleapis\.com/v1/spaces/$spaceId/messages\?key=[\w-]+&token=[\w-]+$") {
     throw 'Вебхук не соответствует группе El Pixel - Social & Marketing.'
 }
-if ($RequestId -ne [guid]::Empty) { $url += "&requestId=$RequestId" }
 try {
     $message = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30 -MaximumRedirection 0
 } catch {

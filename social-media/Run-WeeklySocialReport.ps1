@@ -52,7 +52,7 @@ try {
     if ($Preview) {
         & $sender -ReportPath $report -Summary $summary -Preview
     } elseif (!$reportSent) {
-        $result = & $sender -ReportPath $report -Summary $summary -RequestId (Get-WeeklyRequestId "$day-report")
+        $result = & $sender -ReportPath $report -Summary $summary
         Set-Content -LiteralPath $receipt -Value $result -Encoding ascii
         $result
     }
@@ -76,7 +76,7 @@ try {
     $reportSentAt = (Get-Item -LiteralPath $receipt).LastWriteTimeUtc
     $wait = [math]::Ceiling(($reportSentAt.AddSeconds(150) - [datetime]::UtcNow).TotalSeconds)
     if ($wait -gt 0) { Start-Sleep -Seconds $wait }
-    $result = & $sender -Card $card -RequestId (Get-WeeklyRequestId "$day-plan")
+    $result = & $sender -Card $card
     Set-Content -LiteralPath $planReceipt -Value $result -Encoding ascii
     $result
 } finally {
