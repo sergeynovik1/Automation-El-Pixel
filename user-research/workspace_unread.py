@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -87,7 +88,21 @@ def main():
         "--accounts", type=Path, default=Path(__file__).with_name("workspace_accounts.txt"),
         help="Text file with one Workspace email per line",
     )
+    parser.add_argument("--chat-users", nargs="+", help="Resolve email addresses to Google Chat user IDs")
     args = parser.parse_args()
+    if args.chat_users:
+        try:
+            credentials = service_account.Credentials.from_service_account_file(args.credentials)
+            delegated = credentials.with_scopes([DIRECTORY_SCOPE]).with_subject(args.admin)
+            with build("admin", "directory_v1", credentials=delegated) as directory:
+                ids = [
+                    directory.users().get(userKey=email, fields="id").execute(num_retries=3)["id"]
+                    for email in args.chat_users
+                ]
+            print(json.dumps(ids))
+        except (*DIRECTORY_ERRORS, KeyError) as error:
+            parser.exit(1, f"Directory: {error_status(error)}\n")
+        return 0
     if args.output.suffix.lower() not in {".md", ".csv"}:
         parser.error("--output must end in .md or .csv.")
     try:

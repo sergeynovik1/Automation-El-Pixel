@@ -25,6 +25,16 @@ function Test-BelarusWorkingDay {
     return $true
 }
 
+function Get-ReminderRows {
+    param([object[]]$Rows)
+    foreach ($row in $Rows) {
+        $count = 0
+        if ([int]::TryParse($row.'Непрочитанные во входящих', [ref]$count) -and $count -ge 20) {
+            $row
+        }
+    }
+}
+
 function Get-PreviousUnreadCounts {
     param([string]$Archive, [string]$Day)
 
@@ -45,44 +55,24 @@ function Get-PreviousUnreadCounts {
     return $counts
 }
 
-function New-ReportCardJson {
-    param([string]$Day, [object[]]$Rows, [int]$Missing, [hashtable]$PreviousCounts)
-
-    $widgets = @(foreach ($row in $Rows) {
-        $name = [System.Net.WebUtility]::HtmlEncode($row.'Имя пользователя')
-        $count = $row.'Непрочитанные во входящих'
+function New-ReminderJson {
+    param([string[]]$UserIds, [object[]]$Rows, [hashtable]$PreviousCounts)
+    if (!$UserIds.Count -or $UserIds.Count -ne $Rows.Count -or @($UserIds | Where-Object { $_ -notmatch '^\d+$' }).Count) {
+        throw 'Invalid Google Chat user IDs.'
+    }
+    $mentions = @(for ($index = 0; $index -lt $Rows.Count; $index++) {
+        $row = $Rows[$index]
+        $count = [int]$row.'Непрочитанные во входящих'
         $trend = ''
-        $currentCount = 0
-        if ($row.Email -and $PreviousCounts.ContainsKey($row.Email) -and
-            [int]::TryParse($count, [ref]$currentCount)) {
+        if ($PreviousCounts.ContainsKey($row.Email)) {
             $previousCount = $PreviousCounts[$row.Email]
-            $trend = if ($currentCount -gt $previousCount) { ' 📈' }
-                elseif ($currentCount -lt $previousCount) { ' 📉' }
+            $trend = if ($count -gt $previousCount) { ' 📈' }
+                elseif ($count -lt $previousCount) { ' 📉' }
                 else { ' ➖' }
         }
-        if ([string]::IsNullOrWhiteSpace($count)) { $count = 'нет данных' }
-        $count = [System.Net.WebUtility]::HtmlEncode($count)
-        @{ decoratedText = @{ text = "$name — <b>$count</b>$trend"; wrapText = $true } }
+        "<users/$($UserIds[$index])> — *$count*$trend"
     })
-    if ($widgets.Count -eq 0) {
-        $widgets = @(@{ textParagraph = @{ text = 'В отчёте нет аккаунтов.' } })
-    }
-
-    @{
-        cardsV2 = @(@{
-            cardId = 'workspace-unread'
-            card = @{
-                header = @{
-                    title = 'Непрочитанные во входящих Gmail'
-                    subtitle = "$Day · Минск"
-                }
-                sections = @(@{
-                    header = "Аккаунтов: $($Rows.Count) · Без данных: $Missing"
-                    widgets = $widgets
-                })
-            }
-        })
-    } | ConvertTo-Json -Depth 10 -Compress
+    @{ text = "Пожалуйста, обратите внимание на свою почту. У вас 20 или более непрочитанных писем во входящих Gmail.`n`n$($mentions -join "`n")" } | ConvertTo-Json -Compress
 }
 
 $ErrorActionPreference = 'Stop'
@@ -135,6 +125,20 @@ try {
     $missing = @($rows | Where-Object { [string]::IsNullOrWhiteSpace($_.'Непрочитанные во входящих') }).Count
 
     if (!$ArchiveOnly) {
+        $reminderRows = @(Get-ReminderRows -Rows $rows)
+        if (!$reminderRows.Count) {
+            Write-Output "No Chat reminder needed for $day."
+            return
+        }
+        $emails = @($reminderRows | ForEach-Object { $_.Email })
+        $idsJson = & $python -B (Join-Path $PSScriptRoot 'workspace_unread.py') `
+            --credentials (Join-Path $state 'service-account.json') `
+            --admin 'sergey.novik@el-pixel.com' --chat-users $emails
+        if ($LASTEXITCODE -ne 0) { throw 'Google Chat user ID lookup failed. The CSV is archived.' }
+        $userIds = @($idsJson | ConvertFrom-Json)
+        if ($userIds.Count -ne $reminderRows.Count) { throw 'Google Chat user ID lookup returned an unexpected count.' }
+        $previousCounts = Get-PreviousUnreadCounts -Archive $archive -Day $day
+        $body = New-ReminderJson -UserIds $userIds -Rows $reminderRows -PreviousCounts $previousCounts
         if (!(Test-Path -LiteralPath $webhookFile)) {
             throw 'Google Chat webhook configuration is missing. The CSV is archived.'
         }
@@ -143,8 +147,6 @@ try {
         if ($url -cnotmatch '^https://chat\.googleapis\.com/v1/spaces/AAAASFTYXEA/messages\?key=[\w-]+&token=[\w-]+$') {
             throw 'The Google Chat webhook does not match the administrative space.'
         }
-        $previousCounts = Get-PreviousUnreadCounts -Archive $archive -Day $day
-        $body = New-ReportCardJson -Day $day -Rows $rows -Missing $missing -PreviousCounts $previousCounts
         try {
             $message = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' `
                 -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
