@@ -65,10 +65,20 @@ $url = [System.Net.NetworkCredential]::new('', $secret).Password
 if ($url -cnotmatch "^https://chat\.googleapis\.com/v1/spaces/$spaceId/messages\?key=[\w-]+&token=[\w-]+$") {
     throw 'Вебхук не соответствует группе El Pixel - Social & Marketing.'
 }
-try {
-    $message = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30 -MaximumRedirection 0
-} catch {
-    throw "Google Chat не подтвердил отправку. HTTP: $($_.Exception.Response.StatusCode)."
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+    try {
+        $message = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30 -MaximumRedirection 0
+        break
+    } catch {
+        $status = [int]$_.Exception.Response.StatusCode
+        $errorType = $_.Exception.GetType().Name
+        if ($attempt -lt 3 -and $status -in @(429, 500, 502, 503, 504)) {
+            Write-Warning "Google Chat: HTTP $status, попытка $attempt из 3. Повтор через $($attempt * 15) с."
+            Start-Sleep -Seconds ($attempt * 15)
+            continue
+        }
+        throw "Google Chat не подтвердил отправку. HTTP: $status; тип ошибки: $errorType; попытка: $attempt."
+    }
 }
 if ($message.name -cnotlike "spaces/$spaceId/messages/*") {
     throw 'Google Chat не подтвердил доставку в целевую группу.'
