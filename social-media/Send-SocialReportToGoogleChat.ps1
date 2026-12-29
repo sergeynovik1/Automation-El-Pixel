@@ -7,6 +7,7 @@ param(
     [hashtable]$Card,
     [string]$Summary,
     [switch]$Preview,
+    [switch]$CheckWebhook,
     [switch]$Configure
 )
 
@@ -48,22 +49,49 @@ $Card = @{
 }
 $body = @{ cardsV2 = @($Card) } | ConvertTo-Json -Depth 12 -Compress
 
-if ($Preview) {
+if ($CheckWebhook -and $Configure) {
+    throw 'Проверка вебхука несовместима с настройкой.'
+}
+if ($Preview -and !$CheckWebhook) {
     $body
     return
 }
 
-$credential = Join-Path $env:LOCALAPPDATA 'ElPixel\social-chat-webhook.dpapi'
+$folders = @($env:LOCALAPPDATA, [Environment]::GetFolderPath('LocalApplicationData')) |
+    Where-Object { $_ -and [IO.Path]::IsPathFullyQualified($_) } | Select-Object -Unique
+$paths = @(foreach ($folder in $folders) {
+    Join-Path $folder 'ElPixel\social-chat-webhook.dpapi'
+})
+$credential = Join-Path $PSScriptRoot '.secrets\social-chat-webhook.dpapi'
+$paths = @($credential) + $paths
 if ($Configure) {
     $secret = Read-Host 'Вставьте URL вебхука группы El Pixel - Social & Marketing' -AsSecureString
-} elseif (Test-Path -LiteralPath $credential -PathType Leaf) {
-    $secret = Get-Content -LiteralPath $credential -Raw | ConvertTo-SecureString
 } else {
-    throw 'Вебхук группы El Pixel - Social & Marketing не настроен.'
+    $failures = @()
+    foreach ($path in $paths) {
+        try {
+            $encrypted = [IO.File]::ReadAllText($path)
+            break
+        } catch {
+            $failures += "$path ($($_.Exception.GetBaseException().GetType().Name))"
+        }
+    }
+    if ($failures.Count -eq $paths.Count) {
+        throw "Ошибка чтения вебхука Google Chat для $([Environment]::UserName): $($failures -join ', ')"
+    }
+    try {
+        $secret = ConvertTo-SecureString -String $encrypted -ErrorAction Stop
+    } catch {
+        throw "Ошибка расшифровки вебхука Google Chat для $([Environment]::UserName): $path"
+    }
 }
 $url = [System.Net.NetworkCredential]::new('', $secret).Password
 if ($url -cnotmatch "^https://chat\.googleapis\.com/v1/spaces/$spaceId/messages\?key=[\w-]+&token=[\w-]+$") {
     throw 'Вебхук не соответствует группе El Pixel - Social & Marketing.'
+}
+if ($CheckWebhook) {
+    Write-Output "Вебхук доступен и соответствует группе. Файл: $path"
+    return
 }
 for ($attempt = 1; $attempt -le 3; $attempt++) {
     try {

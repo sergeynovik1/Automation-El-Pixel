@@ -1,5 +1,7 @@
 node_modules/
 reports/
+.secrets/
+*.dpapi
 __pycache__/
 .env
 .env.*
